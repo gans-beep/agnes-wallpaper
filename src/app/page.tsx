@@ -5,12 +5,9 @@ import ApiKeyModal from '@/components/ApiKeyModal'
 import StylePresets from '@/components/StylePresets'
 import WallpaperGallery, { type WallpaperItem } from '@/components/WallpaperGallery'
 import LiveWallpaper from '@/components/LiveWallpaper'
-import XpBar from '@/components/XpBar'
 import PromptLibrary, { type SavedPrompt } from '@/components/PromptLibrary'
-import TechniquePanel from '@/components/TechniquePanel'
 import TopicPicker from '@/components/TopicPicker'
 import { useLocalStorage } from '@/lib/useLocalStorage'
-import { EMPTY_STATS, XP_REWARD, type XpStats } from '@/lib/experience'
 import type { ImageProvider } from '@/lib/agnes'
 import {
   loadGallery,
@@ -33,6 +30,8 @@ const MODELS = [
 
 const COUNTS = [1, 2, 4]
 const MAX_IMAGE_CONCURRENCY = 2
+const VIDEO_POLL_INTERVAL_MS = 5000
+const VIDEO_POLL_MAX_ATTEMPTS = 48 // 最长等 4 分钟
 
 const QUALITIES = [
   { label: '🖼️ 高清', value: 'high', hint: '质量最高，最慢' },
@@ -42,10 +41,12 @@ const QUALITIES = [
 
 type Loading = 'idle' | 'prompt' | 'image'
 type GenerationProgress = { done: number; total: number } | null
-type ImageEngine = 'free' | 'hd' | 'local'
+type ImageEngine = 'free' | 'hd'
 
 export default function Home() {
   const [apiKey, setApiKey] = useState('')
+  // 服务端是否托管了平台 Key（.env 配置）。托管后用户无需自带 Key。
+  const [platformKey, setPlatformKey] = useState(false)
   const [imageProvider, setImageProvider] = useState<ImageProvider | null>(null)
   const [keyModalOpen, setKeyModalOpen] = useState(false)
 
@@ -57,7 +58,7 @@ export default function Home() {
   const [model, setModel] = useState(MODELS[0].id)
   const [count, setCount] = useState(1)
   const [quality, setQuality] = useState('medium')
-  // 成本控制：'hd'=中转站付费高清；'free'=Agnes 免费草稿（默认省钱）
+  // 成本控制：'free'=Agnes 免费草稿（默认省钱）；'hd'=中转站付费高清
   const [imageEngine, setImageEngine] = useState<ImageEngine>('free')
   // 当前正在做动态壁纸的作品
   const [liveItem, setLiveItem] = useState<WallpaperItem | null>(null)
@@ -74,54 +75,38 @@ export default function Home() {
     'agnes_prompt_library',
     []
   )
-  const [stats, setStats] = useLocalStorage<XpStats>('agnes_xp', EMPTY_STATS)
 
   useEffect(() => {
     const saved = localStorage.getItem('agnes_api_key') || ''
     if (saved) setApiKey(saved)
     try {
       const p = JSON.parse(localStorage.getItem('agnes_image_provider') || 'null')
-      if (p?.baseURL && p?.apiKey) {
-        setImageProvider(p)
-        if (p.kind === 'sd-webui') setImageEngine('local')
-      }
+      if (p?.baseURL && p?.apiKey) setImageProvider(p)
     } catch {
       /* ignore */
     }
-    if (!saved) setKeyModalOpen(true)
+    // 平台是否托管 Key：托管则免配置直接可用
+    fetch('/api/config')
+      .then((r) => r.json())
+      .then((c) => {
+        setPlatformKey(!!c.platformKey)
+        if (!saved && !c.platformKey) setKeyModalOpen(true)
+      })
+      .catch(() => {
+        if (!saved) setKeyModalOpen(true)
+      })
     // 恢复历史作品
     loadGallery().then((items) => {
       if (items.length) setGallery(items)
     })
   }, [])
 
-  const addXp = useCallback(
-    (patch: Partial<XpStats>, xp: number) =>
-      setStats((prev) => ({
-        ...prev,
-        ...Object.fromEntries(
-          Object.entries(patch).map(([k, v]) => [
-            k,
-            (prev[k as keyof XpStats] as number) + (v as number),
-          ])
-        ),
-        xp: prev.xp + xp,
-      })),
-    [setStats]
-  )
-
   // 调用 AI 优化提示词，返回英文 prompt
   const callEnhance = useCallback(async (): Promise<string> => {
     // 配置了中转站文本模型 → 用它（强模型更懂原作）；否则走 Agnes。
     // 文本模型的 Base URL / Key 若未单独填，则沿用图片那套。
-    const providerTextBase =
-      imageProvider?.kind === 'sd-webui'
-        ? imageProvider.textBaseURL
-        : imageProvider?.textBaseURL || imageProvider?.baseURL
-    const providerTextKey =
-      imageProvider?.kind === 'sd-webui'
-        ? imageProvider.textApiKey
-        : imageProvider?.textApiKey || imageProvider?.apiKey
+    const providerTextBase = imageProvider?.textBaseURL || imageProvider?.baseURL
+    const providerTextKey = imageProvider?.textApiKey || imageProvider?.apiKey
     const textProvider =
       imageProvider?.textModel && providerTextBase && providerTextKey
         ? {
@@ -140,14 +125,8 @@ export default function Home() {
     return data.prompt as string
   }, [input, style, apiKey, imageProvider])
 
-  // 是否具备写提示词的能力：Agnes Key 或 中转站文本模型 二选一即可
-  const canEnhance =
-    !!apiKey ||
-    !!(
-      imageProvider?.textModel &&
-      (imageProvider?.textBaseURL || imageProvider?.kind !== 'sd-webui') &&
-      (imageProvider?.textApiKey || imageProvider?.kind !== 'sd-webui')
-    )
+  // 是否具备写提示词的能力：平台 Key / 用户 Agnes Key / 中转站文本模型 任一即可
+  const canEnhance = platformKey || !!apiKey || !!imageProvider?.textModel
 
   // 仅优化（让用户先编辑再生成）
   const handleEnhanceOnly = useCallback(async () => {
@@ -166,7 +145,6 @@ export default function Home() {
   const handleGenerate = useCallback(async () => {
     let prompt = enhancedPrompt.trim()
     if (!prompt) {
-      // 需要先优化 → 需要 Agnes Key 或 中转站文本模型
       if (!canEnhance) { setError('请先配置 API Key'); setKeyModalOpen(true); return }
       if (!input.trim()) { setError('请输入描述，或在下方填写提示词'); return }
       setLoading('prompt'); setError('')
@@ -178,16 +156,9 @@ export default function Home() {
       }
     }
 
-    const useLocal = imageEngine === 'local' && imageProvider?.kind === 'sd-webui'
-    const useHd = imageEngine === 'hd' && !!imageProvider && imageProvider.kind !== 'sd-webui'
-    if (useLocal ? !imageProvider : useHd ? !imageProvider : !apiKey) {
-      setError(
-        useLocal
-          ? '请先配置本地 Forge / A1111 接口'
-          : useHd
-            ? '请先配置高清图片接口'
-            : '免费草稿需要 Agnes API Key'
-      )
+    const useHd = imageEngine === 'hd' && !!imageProvider
+    if (useHd ? !imageProvider : !apiKey && !platformKey) {
+      setError(useHd ? '请先配置高清图片接口' : '免费草稿需要 Agnes API Key')
       setKeyModalOpen(true); return
     }
 
@@ -203,7 +174,7 @@ export default function Home() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt, apiKey, size, model, negativePrompt, quality,
-            imageProvider: useHd || useLocal ? imageProvider : undefined,
+            imageProvider: useHd ? imageProvider : undefined,
           }),
         })
         const data = await res.json().catch(() => null)
@@ -226,7 +197,6 @@ export default function Home() {
         }
         setGallery((prev) => [item, ...prev])
         putGalleryItem(item)
-        addXp({ images: 1 }, XP_REWARD.image)
       }
 
       const worker = async () => {
@@ -265,7 +235,67 @@ export default function Home() {
       setGenerationProgress(null)
       setLoading('idle')
     }
-  }, [apiKey, canEnhance, imageProvider, imageEngine, enhancedPrompt, input, callEnhance, count, size, model, negativePrompt, quality, addXp])
+  }, [apiKey, platformKey, canEnhance, imageProvider, imageEngine, enhancedPrompt, input, callEnhance, count, size, model, negativePrompt, quality])
+
+  // AI 图生视频：创建异步任务后前端轮询，完成后写回画廊
+  const handleMakeVideo = useCallback(
+    async (item: WallpaperItem) => {
+      if (!item.imageUrl) return
+      if (!apiKey && !platformKey) {
+        setError('AI 视频需要 Agnes API Key')
+        setKeyModalOpen(true)
+        return
+      }
+      const patch = (p: Partial<WallpaperItem>) =>
+        setGallery((prev) => {
+          const next = prev.map((g) => (g.id === item.id ? { ...g, ...p } : g))
+          const updated = next.find((g) => g.id === item.id)
+          if (updated) putGalleryItem(updated)
+          return next
+        })
+
+      patch({ status: 'video-loading' })
+      setError('')
+      try {
+        const createRes = await fetch('/api/generate-video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'create',
+            imageUrl: item.imageUrl,
+            prompt: item.prompt,
+            apiKey,
+          }),
+        })
+        const created = await createRes.json().catch(() => null)
+        if (!createRes.ok || created?.error || !created?.taskId) {
+          throw new Error(created?.error || `视频任务创建失败（HTTP ${createRes.status}）`)
+        }
+
+        for (let i = 0; i < VIDEO_POLL_MAX_ATTEMPTS; i++) {
+          await new Promise((r) => setTimeout(r, VIDEO_POLL_INTERVAL_MS))
+          const res = await fetch('/api/generate-video', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'status', taskId: created.taskId, apiKey }),
+          })
+          const data = await res.json().catch(() => null)
+          if (!res.ok || data?.error) {
+            throw new Error(data?.error || `查询视频状态失败（HTTP ${res.status}）`)
+          }
+          if (data.videoUrl) {
+            patch({ status: 'video', videoUrl: data.videoUrl })
+            return
+          }
+        }
+        throw new Error('视频生成超时（4 分钟），请稍后在 Agnes 控制台查看任务结果')
+      } catch (e) {
+        patch({ status: 'image' })
+        setError(`AI 视频：${(e as Error).message}`)
+      }
+    },
+    [apiKey, platformKey]
+  )
 
   // 删除 / 清空历史
   const handleDeleteItem = useCallback((id: string) => {
@@ -287,8 +317,7 @@ export default function Home() {
       { id: Date.now().toString(), title, text, createdAt: Date.now() },
       ...prev,
     ])
-    addXp({ prompts: 1 }, XP_REWARD.savePrompt)
-  }, [enhancedPrompt, input, setSavedPrompts, addXp])
+  }, [enhancedPrompt, input, setSavedPrompts])
 
   const busy = loading !== 'idle'
 
@@ -296,6 +325,7 @@ export default function Home() {
     <main className="min-h-screen px-4 py-6 md:px-8">
       <ApiKeyModal
         open={keyModalOpen}
+        platformKey={platformKey}
         onSaved={setApiKey}
         onProvider={setImageProvider}
         onClose={() => setKeyModalOpen(false)}
@@ -304,7 +334,6 @@ export default function Home() {
       {liveItem?.imageUrl && (
         <LiveWallpaper
           imageUrl={liveItem.imageUrl}
-          onExported={() => addXp({ videos: 1 }, XP_REWARD.video)}
           onClose={() => setLiveItem(null)}
         />
       )}
@@ -328,8 +357,6 @@ export default function Home() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[360px_1fr] xl:grid-cols-[360px_1fr_300px]">
         {/* 左：控制台 */}
         <aside className="flex flex-col gap-4">
-          <XpBar stats={stats} />
-
           <div className="rounded-2xl border border-gray-800 bg-gray-900/50 p-4">
             <label className="mb-2 block text-sm text-gray-400">描述你想要的壁纸</label>
             <textarea
@@ -389,67 +416,36 @@ export default function Home() {
               </div>
             </div>
 
-            {/* 成本控制：免费草稿 / 本地显卡 / 付费高清 */}
+            {/* 成本控制：免费草稿 / 付费高清 */}
             {imageProvider && (
               <div className="mb-3">
                 <p className="mb-1.5 text-xs text-gray-500">
                   出图引擎 <span className="text-gray-600">（省钱：先用免费调好再出高清）</span>
                 </p>
                 <div className="flex gap-1.5">
-                  {imageProvider.kind !== 'sd-webui' && (
-                    <>
-                      <button
-                        onClick={() => setImageEngine('free')}
-                        disabled={!apiKey}
-                        title={apiKey ? '用免费的 Agnes 出草稿，不花钱' : '需先配置 Agnes Key'}
-                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition disabled:opacity-40 ${
-                          imageEngine === 'free'
-                            ? 'border-green-500 bg-green-500/10 text-green-300'
-                            : 'border-gray-700 text-gray-400 hover:border-gray-500'
-                        }`}
-                      >
-                        💰 免费草稿
-                      </button>
-                      <button
-                        onClick={() => setImageEngine('hd')}
-                        title={`用中转站 ${imageProvider.model} 出高清`}
-                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition ${
-                          imageEngine === 'hd'
-                            ? 'border-neon-cyan bg-neon-cyan/10 text-neon-cyan'
-                            : 'border-gray-700 text-gray-400 hover:border-gray-500'
-                        }`}
-                      >
-                        ⚡ 高清 (¥)
-                      </button>
-                    </>
-                  )}
-                  {imageProvider.kind === 'sd-webui' && (
-                    <>
-                      <button
-                        onClick={() => setImageEngine('local')}
-                        title="调用本机 Forge / A1111，用 GTX 1060 出图"
-                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition ${
-                          imageEngine === 'local'
-                            ? 'border-green-500 bg-green-500/10 text-green-300'
-                            : 'border-gray-700 text-gray-400 hover:border-gray-500'
-                        }`}
-                      >
-                        🖥️ 本地显卡
-                      </button>
-                      <button
-                        onClick={() => setImageEngine('free')}
-                        disabled={!apiKey}
-                        title={apiKey ? '用免费的 Agnes 出草稿' : '需先配置 Agnes Key'}
-                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition disabled:opacity-40 ${
-                          imageEngine === 'free'
-                            ? 'border-neon-cyan bg-neon-cyan/10 text-neon-cyan'
-                            : 'border-gray-700 text-gray-400 hover:border-gray-500'
-                        }`}
-                      >
-                        💰 免费草稿
-                      </button>
-                    </>
-                  )}
+                  <button
+                    onClick={() => setImageEngine('free')}
+                    disabled={!apiKey && !platformKey}
+                    title={apiKey || platformKey ? '用免费的 Agnes 出草稿，不花钱' : '需先配置 Agnes Key'}
+                    className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition disabled:opacity-40 ${
+                      imageEngine === 'free'
+                        ? 'border-green-500 bg-green-500/10 text-green-300'
+                        : 'border-gray-700 text-gray-400 hover:border-gray-500'
+                    }`}
+                  >
+                    💰 免费草稿
+                  </button>
+                  <button
+                    onClick={() => setImageEngine('hd')}
+                    title={`用中转站 ${imageProvider.model} 出高清`}
+                    className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition ${
+                      imageEngine === 'hd'
+                        ? 'border-neon-cyan bg-neon-cyan/10 text-neon-cyan'
+                        : 'border-gray-700 text-gray-400 hover:border-gray-500'
+                    }`}
+                  >
+                    ⚡ 高清 (¥)
+                  </button>
                 </div>
               </div>
             )}
@@ -466,11 +462,9 @@ export default function Home() {
                     }`}
                     title={`图片接口：${imageProvider.baseURL}`}
                   >
-                    {imageEngine === 'local'
-                      ? `🖥️ 本地 · ${imageProvider.model}`
-                      : imageEngine === 'hd'
-                        ? `⚡ 高清 · ${imageProvider.model}`
-                        : '💰 免费 · Agnes flash'}
+                    {imageEngine === 'hd'
+                      ? `⚡ 高清 · ${imageProvider.model}`
+                      : '💰 免费 · Agnes flash'}
                   </div>
                 ) : (
                   <select
@@ -511,7 +505,7 @@ export default function Home() {
               <textarea
                 value={negativePrompt}
                 onChange={(e) => setNegativePrompt(e.target.value)}
-                placeholder="low quality, blurry, deformed…（可从右侧技巧面板一键填入）"
+                placeholder="low quality, blurry, deformed…（通用负面词已内置，这里填额外的）"
                 rows={2}
                 className="w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-xs text-gray-300 focus:border-neon-purple focus:outline-none"
               />
@@ -615,6 +609,7 @@ export default function Home() {
               <WallpaperGallery
                 items={gallery}
                 onLive={setLiveItem}
+                onVideo={handleMakeVideo}
                 onDelete={handleDeleteItem}
                 onReuse={(p) => setEnhancedPrompt(p)}
               />
@@ -622,18 +617,8 @@ export default function Home() {
           )}
         </section>
 
-        {/* 右：技巧 + 词库 */}
+        {/* 右：词库 */}
         <aside className="flex flex-col gap-4">
-          <TechniquePanel
-            onInsertModifier={(v) => {
-              setEnhancedPrompt((prev) => (prev.trim() ? `${prev}, ${v}` : v))
-              addXp({}, XP_REWARD.useTechnique)
-            }}
-            onAddNegative={(v) =>
-              setNegativePrompt((prev) => (prev.trim() ? `${prev}, ${v}` : v))
-            }
-            onApplyExample={(t) => setEnhancedPrompt(t)}
-          />
           <PromptLibrary
             items={savedPrompts}
             onUse={(t) => setEnhancedPrompt(t)}

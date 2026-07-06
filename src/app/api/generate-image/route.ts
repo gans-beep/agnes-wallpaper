@@ -5,6 +5,7 @@ import {
   AGNES_IMAGE_MODEL,
   type ImageProvider,
 } from '@/lib/agnes'
+import { resolveAgnesKey, consumeQuota, getClientIp } from '@/lib/platform'
 
 export const runtime = 'nodejs'
 export const maxDuration = 300
@@ -42,22 +43,22 @@ export async function POST(req: NextRequest) {
   let provider: ImageProvider
   if (imageProvider?.baseURL && imageProvider?.apiKey) {
     provider = {
-      kind: imageProvider.kind || 'openai',
       baseURL: imageProvider.baseURL,
       apiKey: imageProvider.apiKey,
       model: imageProvider.model || 'gpt-image-1',
-      sdSampler: imageProvider.sdSampler,
-      sdSteps: imageProvider.sdSteps,
-      sdCfgScale: imageProvider.sdCfgScale,
-      sdCheckpoint: imageProvider.sdCheckpoint,
     }
   } else {
-    if (!apiKey) {
+    const { key, isPlatform } = resolveAgnesKey(apiKey)
+    if (!key) {
       return NextResponse.json({ error: '请先配置 API Key' }, { status: 400 })
+    }
+    if (isPlatform) {
+      const limited = consumeQuota(getClientIp(req), 'image')
+      if (limited) return NextResponse.json({ error: limited }, { status: 429 })
     }
     provider = {
       baseURL: AGNES_BASE_URL,
-      apiKey,
+      apiKey: key,
       model: model || AGNES_IMAGE_MODEL,
     }
   }
@@ -70,12 +71,7 @@ export async function POST(req: NextRequest) {
       {
         error: `图片生成失败: ${imageErrorMessage(err)}`,
         context: {
-          provider:
-            provider.kind === 'sd-webui'
-              ? 'sd-webui'
-              : provider.baseURL === AGNES_BASE_URL
-                ? 'agnes'
-                : 'custom',
+          provider: provider.baseURL === AGNES_BASE_URL ? 'agnes' : 'custom',
           model: provider.model,
           quality: quality || 'medium',
           size,

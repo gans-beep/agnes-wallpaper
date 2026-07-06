@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { generatePrompt, type TextProvider } from '@/lib/agnes'
+import { resolveAgnesKey, consumeQuota, getClientIp } from '@/lib/platform'
+
+export const runtime = 'nodejs'
 
 export async function POST(req: NextRequest) {
   const { userInput, style, apiKey, textProvider } = await req.json()
@@ -14,18 +17,23 @@ export async function POST(req: NextRequest) {
       ? textProvider
       : undefined
 
-  if (!tp && !apiKey) {
+  const { key, isPlatform } = resolveAgnesKey(apiKey)
+  if (!tp && !key) {
     return NextResponse.json({ error: '请先配置 API Key' }, { status: 400 })
+  }
+  if (!tp && isPlatform) {
+    const limited = consumeQuota(getClientIp(req), 'prompt')
+    if (limited) return NextResponse.json({ error: limited }, { status: 429 })
   }
 
   try {
-    const prompt = await generatePrompt(apiKey, userInput, style, tp)
+    const prompt = await generatePrompt(key, userInput, style, tp)
     return NextResponse.json({ prompt })
   } catch (err) {
     // 中转站文本模型失败（如模型名不对）→ 若有 Agnes Key 则回退，保证可用
-    if (tp && apiKey) {
+    if (tp && key) {
       try {
-        const prompt = await generatePrompt(apiKey, userInput, style)
+        const prompt = await generatePrompt(key, userInput, style)
         return NextResponse.json({ prompt, fallback: true })
       } catch {
         /* 回退也失败，走下面统一报错 */

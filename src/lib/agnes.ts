@@ -100,19 +100,14 @@ Output ONLY the final prompt text, nothing else.`,
  * 返回图片 URL，或当接口只返回 base64 时返回 data: URL（可直接用于 <img>）。
  */
 export interface ImageProvider {
-  kind?: 'openai' | 'sd-webui'
   baseURL: string
   apiKey: string
   model: string
-  /** 可选：文本模型（如 gpt-4o/gpt-5.5）来写提示词，替代弱的 agnes-2.0-flash */
+  /** 可选：文本模型（如 gpt-4o）来写提示词，替代弱的 agnes-2.0-flash */
   textModel?: string
   /** 可选：文本模型的独立 Base URL / Key；留空则沿用上面图片的 baseURL / apiKey */
   textBaseURL?: string
   textApiKey?: string
-  sdSampler?: string
-  sdSteps?: number
-  sdCfgScale?: number
-  sdCheckpoint?: string
 }
 
 export interface ImageOptions {
@@ -123,15 +118,6 @@ export interface ImageOptions {
 }
 
 const REMOTE_IMAGE_INLINE_TIMEOUT_MS = 12_000
-
-const SD_WEBUI_TIMEOUT_MS = 240_000
-
-const SD_WEBUI_SIZE_MAP: Record<string, { width: number; height: number }> = {
-  '1024x1920': { width: 512, height: 896 },
-  '1280x720': { width: 896, height: 512 },
-  '1024x1024': { width: 768, height: 768 },
-  '1024x1366': { width: 640, height: 896 },
-}
 
 /** 把通用尺寸映射到各模型实际支持的尺寸 */
 function mapSize(model: string, size: string): string {
@@ -228,117 +214,11 @@ async function inlineRemoteImage(
   return `data:${ct || 'image/png'};base64,${buf.toString('base64')}`
 }
 
-function summarizeForLog(value: unknown): string {
-  try {
-    return JSON.stringify(value, (_key, v) => {
-      if (typeof v === 'string' && v.length > 240) {
-        return `${v.slice(0, 120)}…[${v.length} chars]`
-      }
-      return v
-    })
-  } catch {
-    return String(value)
-  }
-}
-
-function normalizeBaseURL(baseURL: string): string {
-  return baseURL.trim().replace(/\/+$/, '')
-}
-
-function sdSize(size = '1024x1920') {
-  return SD_WEBUI_SIZE_MAP[size] || SD_WEBUI_SIZE_MAP['1024x1920']
-}
-
-async function generateImageWithSdWebui(
-  prompt: string,
-  provider: ImageProvider,
-  opts: ImageOptions = {}
-): Promise<string> {
-  const { width, height } = sdSize(opts.size)
-  const q = opts.quality || 'medium'
-  const steps =
-    provider.sdSteps ||
-    (q === 'high' ? 28 : q === 'low' ? 16 : 22)
-  const cfgScale = provider.sdCfgScale || 6.5
-  const sampler = provider.sdSampler || 'DPM++ 2M Karras'
-  const negative =
-    opts.negativePrompt?.trim() ||
-    'low quality, worst quality, lowres, blurry, jpeg artifacts, text, watermark, logo, bad anatomy, bad hands, extra fingers, missing fingers'
-
-  const body: Record<string, unknown> = {
-    prompt,
-    negative_prompt: negative,
-    width,
-    height,
-    steps,
-    cfg_scale: cfgScale,
-    sampler_name: sampler,
-    batch_size: 1,
-    n_iter: 1,
-    restore_faces: false,
-    tiling: false,
-    send_images: true,
-    save_images: false,
-  }
-
-  if (provider.sdCheckpoint?.trim()) {
-    body.override_settings = {
-      sd_model_checkpoint: provider.sdCheckpoint.trim(),
-    }
-    body.override_settings_restore_afterwards = true
-  }
-
-  const startedAt = Date.now()
-  console.log('[sd-webui] 开始请求:', {
-    baseURL: provider.baseURL,
-    model: provider.model,
-    width,
-    height,
-    steps,
-    sampler,
-    promptLength: prompt.length,
-  })
-
-  const res = await fetch(`${normalizeBaseURL(provider.baseURL)}/sdapi/v1/txt2img`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(SD_WEBUI_TIMEOUT_MS),
-  })
-
-  const text = await res.text()
-  if (!res.ok) {
-    throw new Error(
-      `本地 Forge/A1111 出图失败：HTTP ${res.status}。请确认 WebUI 已用 --api 启动，地址为 ${provider.baseURL}。返回：${text.slice(0, 220)}`
-    )
-  }
-
-  let data: unknown
-  try {
-    data = JSON.parse(text)
-  } catch {
-    throw new Error(`本地 Forge/A1111 返回了非 JSON 内容：${text.slice(0, 220)}`)
-  }
-
-  const images = (data as { images?: unknown }).images
-  const first = Array.isArray(images) ? images[0] : null
-  if (typeof first !== 'string' || !first) {
-    throw new Error(`本地 Forge/A1111 未返回图片：${summarizeForLog(data).slice(0, 220)}`)
-  }
-
-  console.log('[sd-webui] 接口耗时:', `${Date.now() - startedAt}ms`)
-  return first.startsWith('data:image') ? first : `data:image/png;base64,${first}`
-}
-
 export async function generateImage(
   prompt: string,
   provider: ImageProvider,
   opts: ImageOptions = {}
 ): Promise<string> {
-  if (provider.kind === 'sd-webui') {
-    return generateImageWithSdWebui(prompt, provider, opts)
-  }
-
   const model = provider.model
   // gpt-image 系列在高画质 + 竖屏大图时经中转站转发很慢，给足 5 分钟
   const timeoutMs = model.includes('gpt-image') ? 300_000 : 120_000
@@ -374,27 +254,13 @@ export async function generateImage(
   else if (model.includes('dall-e-3')) params.quality = q === 'high' ? 'hd' : 'standard'
 
   const startedAt = Date.now()
-  console.log('[generateImage] 开始请求:', {
-    baseURL: provider.baseURL,
-    model,
-    size,
-    quality: q,
-    promptLength: finalPrompt.length,
-  })
 
   try {
     const response = await client.images.generate(
       params as unknown as OpenAI.Images.ImageGenerateParams
     )
 
-    console.log('[generateImage] 接口耗时:', `${Date.now() - startedAt}ms`)
-    console.log('[generateImage] 原始返回摘要:', summarizeForLog(response).slice(0, 1200))
-
     const img = extractImage(response)
-    console.log(
-      '[generateImage] 提取结果:',
-      img ? `${img.slice(0, 120)}${img.length > 120 ? '…' : ''}` : '(未提取到)'
-    )
 
     if (img) {
       // 远程链接 → 尝试抓回来内联为 base64，显示/下载更稳。
@@ -418,7 +284,6 @@ export async function generateImage(
       typeof response === 'string'
         ? (response as string)
         : JSON.stringify(response)
-    console.error('[generateImage] 未识别的返回:', snippet.slice(0, 1000))
 
     // 返回的是网页 → Base URL 配错了
     if (/<!doctype html|<html[\s>]/i.test(snippet)) {
@@ -428,16 +293,16 @@ export async function generateImage(
     }
     throw new Error(`接口未返回可识别的图片，原始返回：${snippet.slice(0, 220)}`)
   } catch (err) {
-    const e = err as { status?: number; error?: unknown; message?: string }
-    console.error('[generateImage] 请求参数:', {
-      baseURL: provider.baseURL,
+    const e = err as { status?: number; message?: string }
+    // 只记录定位必需的最小信息，不打印请求返回体，避免泄露 Key/内容
+    console.error('[generateImage] 失败:', {
       model,
       size,
       quality: q,
-      promptLength: finalPrompt.length,
+      status: e.status,
       elapsedMs: Date.now() - startedAt,
+      message: e.message?.slice(0, 200),
     })
-    console.error('[generateImage] 原始错误:', e.status, JSON.stringify(e.error ?? e.message))
     throw err
   }
 }
@@ -445,7 +310,7 @@ export async function generateImage(
 /**
  * Step 3: 调 agnes-video-v2.0 图生视频（异步任务）
  * API: POST https://apihub.agnes-ai.com/v1/videos
- * 返回 task_id，需轮询获取结果
+ * 返回 task_id，由前端每 5 秒调一次状态接口轮询，避免 serverless 长时间挂起
  */
 export async function createVideoTask(
   apiKey: string,
@@ -469,7 +334,7 @@ export async function createVideoTask(
 
   if (!res.ok) {
     const err = await res.text()
-    throw new Error(`视频任务创建失败: ${err}`)
+    throw new Error(`视频任务创建失败: ${err.slice(0, 300)}`)
   }
 
   const data = await res.json()
@@ -481,40 +346,37 @@ export async function createVideoTask(
   return taskId
 }
 
-/**
- * 轮询视频任务状态
- * 每 5 秒检查一次，最多等待 3 分钟
- */
-export async function pollVideoTask(
+export interface VideoTaskStatus {
+  /** 'pending' 生成中；'done' 完成；出错直接 throw */
+  state: 'pending' | 'done'
+  videoUrl?: string
+}
+
+/** 查询一次视频任务状态（不轮询，轮询由前端控制节奏） */
+export async function getVideoTaskStatus(
   apiKey: string,
-  taskId: string,
-  maxAttempts = 36
-): Promise<string> {
-  for (let i = 0; i < maxAttempts; i++) {
-    const res = await fetch(`${AGNES_BASE_URL}/videos/${taskId}`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-    })
+  taskId: string
+): Promise<VideoTaskStatus> {
+  const res = await fetch(`${AGNES_BASE_URL}/videos/${taskId}`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  })
 
-    if (!res.ok) {
-      throw new Error(`查询视频状态失败: ${await res.text()}`)
-    }
-
-    const data = await res.json()
-    const status = data.status || data.state
-
-    if (status === 'succeeded' || status === 'completed') {
-      const videoUrl = data.video_url || data.url || data.output?.[0]
-      if (!videoUrl) throw new Error('视频已完成但未返回 URL')
-      return videoUrl
-    }
-
-    if (status === 'failed' || status === 'error') {
-      throw new Error(`视频生成失败: ${data.error || data.message}`)
-    }
-
-    // 等待 5 秒后重试
-    await new Promise((r) => setTimeout(r, 5000))
+  if (!res.ok) {
+    throw new Error(`查询视频状态失败: ${(await res.text()).slice(0, 300)}`)
   }
 
-  throw new Error('视频生成超时（3 分钟）')
+  const data = await res.json()
+  const status = data.status || data.state
+
+  if (status === 'succeeded' || status === 'completed') {
+    const videoUrl = data.video_url || data.url || data.output?.[0]
+    if (!videoUrl) throw new Error('视频已完成但未返回 URL')
+    return { state: 'done', videoUrl }
+  }
+
+  if (status === 'failed' || status === 'error') {
+    throw new Error(`视频生成失败: ${data.error || data.message || status}`)
+  }
+
+  return { state: 'pending' }
 }

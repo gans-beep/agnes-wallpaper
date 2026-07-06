@@ -11,11 +11,13 @@ export interface WallpaperItem {
 export default function WallpaperGallery({
   items,
   onLive,
+  onVideo,
   onDelete,
   onReuse,
 }: {
   items: WallpaperItem[]
   onLive: (item: WallpaperItem) => void
+  onVideo: (item: WallpaperItem) => void
   onDelete: (id: string) => void
   onReuse: (prompt: string) => void
 }) {
@@ -87,7 +89,16 @@ export default function WallpaperGallery({
                 onClick={() => onLive(item)}
                 className="mt-1 w-full rounded bg-neon-purple/80 px-2 py-1 text-xs text-white hover:bg-neon-purple"
               >
-                ✨ 动态壁纸
+                ✨ 动效/GIF（免费）
+              </button>
+            )}
+            {item.imageUrl && !item.videoUrl && item.status !== 'video-loading' && (
+              <button
+                onClick={() => onVideo(item)}
+                title="用 Agnes 视频模型把这张图变成真 AI 视频（消耗额度）"
+                className="mt-1 w-full rounded bg-gray-700/80 px-2 py-1 text-xs text-gray-200 hover:bg-gray-600"
+              >
+                🎬 AI 视频
               </button>
             )}
             {item.imageUrl && (

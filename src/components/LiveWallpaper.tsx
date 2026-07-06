@@ -1,10 +1,15 @@
 'use client'
 
 import { useRef, useEffect, useState, useCallback } from 'react'
+import { GIFEncoder, quantize, applyPalette } from 'gifenc'
 
 const DURATION = 6000 // 一个循环 6 秒
 
+const GIF_WIDTH = 480 // GIF 分辨率压到 480 宽：文件小、编码快，聊天/动态壁纸够用
+const GIF_FPS = 12
+
 type Effect = 'breathe' | 'particles' | 'rays'
+type Exporting = null | 'video' | 'gif'
 
 const EFFECTS: { key: Effect; label: string }[] = [
   { key: 'breathe', label: '🫧 呼吸缩放' },
@@ -23,16 +28,15 @@ interface Particle {
 
 /**
  * 免费动态壁纸：对静态图施加循环动效（Canvas 渲染），
- * 可实时预览并导出为 webm 视频（图片是 base64 data URL，画布不会被污染，可录制）。
+ * 可实时预览并导出为视频（MediaRecorder）或循环 GIF（gifenc 纯前端编码）。
+ * 全程本地渲染，零 API 成本。
  */
 export default function LiveWallpaper({
   imageUrl,
   onClose,
-  onExported,
 }: {
   imageUrl: string
   onClose: () => void
-  onExported?: () => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
@@ -40,7 +44,8 @@ export default function LiveWallpaper({
   const rafRef = useRef<number>(0)
   const [effect, setEffect] = useState<Effect>('particles')
   const [ready, setReady] = useState(false)
-  const [recording, setRecording] = useState(false)
+  const [exporting, setExporting] = useState<Exporting>(null)
+  const [gifProgress, setGifProgress] = useState(0)
 
   // 单帧渲染：t 为 [0,1) 的循环相位
   const drawFrame = useCallback(
@@ -145,11 +150,19 @@ export default function LiveWallpaper({
     return () => cancelAnimationFrame(rafRef.current)
   }, [ready, drawFrame])
 
-  // 导出为 webm 视频
-  const handleExport = useCallback(async () => {
+  const download = useCallback((blob: Blob, name: string) => {
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    URL.revokeObjectURL(url)
+  }, [])
+
+  // 导出为视频（mp4 优先，抖音直接可传；否则 webm）
+  const handleExportVideo = useCallback(async () => {
     const canvas = canvasRef.current
-    if (!canvas || recording) return
-    // 优先 mp4（抖音直接可传）；不支持再退回 webm
+    if (!canvas || exporting) return
     const mime = [
       'video/mp4;codecs=h264',
       'video/mp4',
@@ -162,26 +175,59 @@ export default function LiveWallpaper({
       return
     }
     const ext = mime.includes('mp4') ? 'mp4' : 'webm'
-    setRecording(true)
+    setExporting('video')
     const stream = canvas.captureStream(30)
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6_000_000 })
     const chunks: Blob[] = []
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
     rec.onstop = () => {
-      const blob = new Blob(chunks, { type: mime })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `live-wallpaper-${Date.now()}.${ext}`
-      a.click()
-      URL.revokeObjectURL(url)
-      setRecording(false)
-      onExported?.()
+      download(new Blob(chunks, { type: mime }), `live-wallpaper-${Date.now()}.${ext}`)
+      setExporting(null)
     }
     rec.start()
     // 录满两个循环，导出的视频循环更顺
     setTimeout(() => rec.state !== 'inactive' && rec.stop(), DURATION * 2)
-  }, [recording])
+  }, [exporting, download])
+
+  // 导出为循环 GIF：离屏低分辨率逐帧编码（quantize 较重，分帧让出主线程）
+  const handleExportGif = useCallback(async () => {
+    const src = canvasRef.current
+    if (!src || !imgRef.current || exporting) return
+    setExporting('gif')
+    setGifProgress(0)
+    await new Promise((r) => setTimeout(r, 30)) // 先让按钮态渲染出来
+
+    try {
+      const w = GIF_WIDTH
+      const h = Math.round((w * src.height) / src.width)
+      const off = document.createElement('canvas')
+      off.width = w
+      off.height = h
+      const ctx = off.getContext('2d', { willReadFrequently: true })
+      if (!ctx) throw new Error('无法创建离屏画布')
+
+      const frames = Math.round((DURATION / 1000) * GIF_FPS)
+      const gif = GIFEncoder()
+      for (let i = 0; i < frames; i++) {
+        drawFrame(ctx, w, h, i / frames)
+        const { data } = ctx.getImageData(0, 0, w, h)
+        const palette = quantize(data, 256)
+        const index = applyPalette(data, palette)
+        gif.writeFrame(index, w, h, { palette, delay: Math.round(1000 / GIF_FPS) })
+        setGifProgress(Math.round(((i + 1) / frames) * 100))
+        if (i % 6 === 5) await new Promise((r) => setTimeout(r))
+      }
+      gif.finish()
+      download(
+        new Blob([gif.bytes().slice()], { type: 'image/gif' }),
+        `live-wallpaper-${Date.now()}.gif`
+      )
+    } catch (e) {
+      alert(`GIF 导出失败：${(e as Error).message}`)
+    } finally {
+      setExporting(null)
+    }
+  }, [exporting, drawFrame, download])
 
   return (
     <div
@@ -220,16 +266,25 @@ export default function LiveWallpaper({
           ))}
         </div>
 
-        <button
-          onClick={handleExport}
-          disabled={recording || !ready}
-          className="rounded-lg bg-gradient-to-r from-neon-cyan to-neon-purple px-4 py-2.5 text-sm font-semibold text-black disabled:opacity-40"
-        >
-          {recording ? '录制中…（约 12 秒）' : '⬇ 导出动态壁纸视频'}
-        </button>
+        <div className="flex gap-2">
+          <button
+            onClick={handleExportVideo}
+            disabled={!!exporting || !ready}
+            className="flex-1 rounded-lg bg-gradient-to-r from-neon-cyan to-neon-purple px-3 py-2.5 text-sm font-semibold text-black disabled:opacity-40"
+          >
+            {exporting === 'video' ? '录制中…（约 12 秒）' : '⬇ 导出视频'}
+          </button>
+          <button
+            onClick={handleExportGif}
+            disabled={!!exporting || !ready}
+            className="flex-1 rounded-lg border border-neon-cyan/60 px-3 py-2.5 text-sm font-semibold text-neon-cyan transition hover:bg-neon-cyan/10 disabled:opacity-40"
+          >
+            {exporting === 'gif' ? `编码中… ${gifProgress}%` : '⬇ 导出 GIF'}
+          </button>
+        </div>
         <p className="mt-2 text-[11px] leading-relaxed text-gray-600">
-          纯本地渲染，零 API 费用。浏览器支持则直接导出 mp4（可传抖音）；否则为 webm，
-          用剪映转一下即可。也可当手机动态壁纸。
+          纯本地渲染，零 API 费用。视频优先 mp4（可传抖音），GIF 为 480p 无限循环
+          （适合微信表情/动态图床）。
         </p>
       </div>
     </div>
