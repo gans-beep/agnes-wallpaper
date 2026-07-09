@@ -2,19 +2,27 @@
 
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { GIFEncoder, quantize, applyPalette } from 'gifenc'
+import {
+  drawHotspot,
+  EFFECT_BRUSHES,
+  EFFECT_COLORS,
+  type EffectType,
+  type Hotspot,
+} from '@/lib/energyEffects'
 
 const DURATION = 6000 // 一个循环 6 秒
 
 const GIF_WIDTH = 480 // GIF 分辨率压到 480 宽：文件小、编码快，聊天/动态壁纸够用
 const GIF_FPS = 12
 
-type Effect = 'breathe' | 'particles' | 'rays'
+type Ambient = 'none' | 'breathe' | 'particles' | 'rays'
 type Exporting = null | 'video' | 'gif'
 
-const EFFECTS: { key: Effect; label: string }[] = [
-  { key: 'breathe', label: '🫧 呼吸缩放' },
-  { key: 'particles', label: '✨ 光斑漂浮' },
-  { key: 'rays', label: '🌠 流光扫过' },
+const AMBIENTS: { key: Ambient; label: string }[] = [
+  { key: 'none', label: '⏹ 无' },
+  { key: 'breathe', label: '🫧 呼吸' },
+  { key: 'particles', label: '✨ 光斑' },
+  { key: 'rays', label: '🌠 流光' },
 ]
 
 interface Particle {
@@ -26,10 +34,15 @@ interface Particle {
   amp: number
 }
 
+let hotspotSeq = 0
+
 /**
- * 免费动态壁纸：对静态图施加循环动效（Canvas 渲染），
- * 可实时预览并导出为视频（MediaRecorder）或循环 GIF（gifenc 纯前端编码）。
- * 全程本地渲染，零 API 成本。
+ * 免费动态壁纸：对静态图施加循环动效（Canvas 渲染），可实时预览并导出为
+ * 视频（MediaRecorder）或循环 GIF（gifenc 纯前端编码）。全程本地渲染，零 API 成本。
+ *
+ * 两层动画：
+ * 1) 整图环境动效（呼吸/光斑/流光）——氛围底
+ * 2) 局部能量热点——在图上手动标出螺旋丸/雷切等位置，叠加旋转能量球/放电电弧
  */
 export default function LiveWallpaper({
   imageUrl,
@@ -39,13 +52,26 @@ export default function LiveWallpaper({
   onClose: () => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const particlesRef = useRef<Particle[]>([])
   const rafRef = useRef<number>(0)
-  const [effect, setEffect] = useState<Effect>('particles')
+  const [ambient, setAmbient] = useState<Ambient>('breathe')
   const [ready, setReady] = useState(false)
   const [exporting, setExporting] = useState<Exporting>(null)
   const [gifProgress, setGifProgress] = useState(0)
+
+  // 能量热点
+  const [hotspots, setHotspots] = useState<Hotspot[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [brush, setBrush] = useState<EffectType>('orb')
+  const [colorIdx, setColorIdx] = useState(0)
+  // 用 ref 让渲染循环读到最新热点，避免每次编辑都重启 raf（否则动画会跳）
+  const hotspotsRef = useRef<Hotspot[]>([])
+  const draggingRef = useRef<string | null>(null)
+  useEffect(() => {
+    hotspotsRef.current = hotspots
+  }, [hotspots])
 
   // 单帧渲染：t 为 [0,1) 的循环相位
   const drawFrame = useCallback(
@@ -54,10 +80,11 @@ export default function LiveWallpaper({
       if (!img) return
       ctx.clearRect(0, 0, w, h)
 
-      // 缓入缓出的循环缩放（所有效果都带）
+      // 缓入缓出的循环缩放（呼吸/流光带轻微缩放）
       const ease = 0.5 - 0.5 * Math.cos(2 * Math.PI * t)
-      const scale = 1.06 + 0.06 * ease
-      const drift = effect === 'rays' ? Math.sin(2 * Math.PI * t) * 0.02 : 0
+      const scale =
+        ambient === 'none' ? 1 : 1.06 + (ambient === 'breathe' ? 0.06 : 0.03) * ease
+      const drift = ambient === 'rays' ? Math.sin(2 * Math.PI * t) * 0.02 : 0
 
       // 以 cover 方式铺满画布
       const ir = img.width / img.height
@@ -70,7 +97,7 @@ export default function LiveWallpaper({
       const dy = (h - dh) / 2
       ctx.drawImage(img, dx, dy, dw, dh)
 
-      if (effect === 'particles') {
+      if (ambient === 'particles') {
         ctx.globalCompositeOperation = 'lighter'
         for (const p of particlesRef.current) {
           const py = (p.y - t * p.speed + 1) % 1
@@ -90,8 +117,7 @@ export default function LiveWallpaper({
         ctx.globalCompositeOperation = 'source-over'
       }
 
-      if (effect === 'rays') {
-        // 斜向流光扫过
+      if (ambient === 'rays') {
         const sweep = ((t * 1.4) % 1) * 1.6 - 0.3
         const gx = sweep * w
         const g = ctx.createLinearGradient(gx - w * 0.15, 0, gx + w * 0.15, h)
@@ -103,8 +129,14 @@ export default function LiveWallpaper({
         ctx.fillRect(0, 0, w, h)
         ctx.globalCompositeOperation = 'source-over'
       }
+
+      // 局部能量热点（叠加在最上层）
+      for (const hs of hotspotsRef.current) {
+        drawHotspot(ctx, w, h, hs, t)
+      }
+      ctx.globalCompositeOperation = 'source-over'
     },
-    [effect]
+    [ambient]
   )
 
   // 加载图片 + 启动实时预览循环
@@ -114,12 +146,10 @@ export default function LiveWallpaper({
       imgRef.current = img
       const canvas = canvasRef.current
       if (!canvas) return
-      // 竖屏画布，1080 宽度更适配抖音/手机壁纸
       const w = 1080
       const h = Math.round((w * img.height) / img.width)
       canvas.width = w
       canvas.height = h
-      // 生成光斑
       particlesRef.current = Array.from({ length: 46 }, () => ({
         x: Math.random(),
         y: Math.random(),
@@ -149,6 +179,87 @@ export default function LiveWallpaper({
     rafRef.current = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(rafRef.current)
   }, [ready, drawFrame])
+
+  // ---- 热点交互（在舞台上点/拖）----
+  const posFromEvent = useCallback((e: React.PointerEvent) => {
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect) return { x: 0.5, y: 0.5 }
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+    }
+  }, [])
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (exporting) return
+      const { x, y } = posFromEvent(e)
+      // 命中已有热点 → 选中并拖动；否则在此新建
+      const hit = [...hotspotsRef.current]
+        .reverse()
+        .find((hs) => Math.hypot((hs.x - x), (hs.y - y)) < Math.max(hs.r, 0.05))
+      if (hit) {
+        setSelectedId(hit.id)
+        draggingRef.current = hit.id
+      } else {
+        const id = `hs-${Date.now()}-${hotspotSeq++}`
+        const hs: Hotspot = {
+          id,
+          x,
+          y,
+          r: 0.13,
+          type: brush,
+          color: EFFECT_COLORS[colorIdx].rgb,
+        }
+        setHotspots((prev) => [...prev, hs])
+        setSelectedId(id)
+        draggingRef.current = id
+      }
+      stageRef.current?.setPointerCapture(e.pointerId)
+    },
+    [exporting, posFromEvent, brush, colorIdx]
+  )
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      const id = draggingRef.current
+      if (!id) return
+      const { x, y } = posFromEvent(e)
+      setHotspots((prev) => prev.map((hs) => (hs.id === id ? { ...hs, x, y } : hs)))
+    },
+    [posFromEvent]
+  )
+
+  const endDrag = useCallback(() => {
+    draggingRef.current = null
+  }, [])
+
+  const selected = hotspots.find((hs) => hs.id === selectedId) || null
+
+  const updateSelected = useCallback(
+    (patch: Partial<Hotspot>) => {
+      if (!selectedId) return
+      setHotspots((prev) =>
+        prev.map((hs) => (hs.id === selectedId ? { ...hs, ...patch } : hs))
+      )
+    },
+    [selectedId]
+  )
+
+  const deleteSelected = useCallback(() => {
+    if (!selectedId) return
+    setHotspots((prev) => prev.filter((hs) => hs.id !== selectedId))
+    setSelectedId(null)
+  }, [selectedId])
+
+  // 点色板：有选中就改选中的颜色，否则设为画笔颜色
+  const pickColor = useCallback(
+    (idx: number) => {
+      setColorIdx(idx)
+      if (selectedId) updateSelected({ color: EFFECT_COLORS[idx].rgb })
+    },
+    [selectedId, updateSelected]
+  )
 
   const download = useCallback((blob: Blob, name: string) => {
     const url = URL.createObjectURL(blob)
@@ -185,7 +296,6 @@ export default function LiveWallpaper({
       setExporting(null)
     }
     rec.start()
-    // 录满两个循环，导出的视频循环更顺
     setTimeout(() => rec.state !== 'inactive' && rec.stop(), DURATION * 2)
   }, [exporting, download])
 
@@ -195,7 +305,7 @@ export default function LiveWallpaper({
     if (!src || !imgRef.current || exporting) return
     setExporting('gif')
     setGifProgress(0)
-    await new Promise((r) => setTimeout(r, 30)) // 先让按钮态渲染出来
+    await new Promise((r) => setTimeout(r, 30))
 
     try {
       const w = GIF_WIDTH
@@ -235,7 +345,7 @@ export default function LiveWallpaper({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-sm flex-col rounded-2xl border border-neon-cyan/30 bg-dark-bg p-4 glow"
+        className="flex max-h-[92vh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border border-neon-cyan/30 bg-dark-bg p-4 glow"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-2 flex items-center justify-between">
@@ -245,23 +355,113 @@ export default function LiveWallpaper({
           </button>
         </div>
 
-        <div className="mb-3 overflow-hidden rounded-xl border border-gray-800">
+        {/* 舞台：canvas + 热点标记 */}
+        <div
+          ref={stageRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          className="relative mb-2 touch-none overflow-hidden rounded-xl border border-gray-800"
+          style={{ cursor: exporting ? 'default' : 'crosshair' }}
+        >
           <canvas ref={canvasRef} className="block w-full" />
+          {hotspots.map((hs) => (
+            <span
+              key={hs.id}
+              className={`pointer-events-none absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border text-[9px] ${
+                hs.id === selectedId
+                  ? 'border-neon-cyan bg-neon-cyan/30 text-white'
+                  : 'border-white/60 bg-black/40 text-white/80'
+              }`}
+              style={{ left: `${hs.x * 100}%`, top: `${hs.y * 100}%` }}
+            >
+              {EFFECT_BRUSHES.find((br) => br.key === hs.type)?.label.slice(0, 2)}
+            </span>
+          ))}
         </div>
 
-        <p className="mb-1.5 text-xs text-gray-500">动效</p>
-        <div className="mb-3 flex gap-1.5">
-          {EFFECTS.map((e) => (
+        {/* 能量特效画笔 */}
+        <p className="mb-1 text-xs text-gray-400">
+          🎯 能量特效 <span className="text-gray-600">点图片放置，可拖动</span>
+        </p>
+        <div className="mb-1.5 grid grid-cols-4 gap-1">
+          {EFFECT_BRUSHES.map((br) => (
             <button
-              key={e.key}
-              onClick={() => setEffect(e.key)}
-              className={`flex-1 rounded-lg border px-2 py-1.5 text-xs transition ${
-                effect === e.key
+              key={br.key}
+              onClick={() => setBrush(br.key)}
+              title={br.hint}
+              className={`rounded-lg border px-1 py-1.5 text-[11px] transition ${
+                brush === br.key
                   ? 'border-neon-cyan bg-neon-cyan/10 text-neon-cyan'
                   : 'border-gray-700 text-gray-400 hover:border-gray-500'
               }`}
             >
-              {e.label}
+              {br.label}
+            </button>
+          ))}
+        </div>
+        {/* 颜色 */}
+        <div className="mb-2 flex items-center gap-1.5">
+          {EFFECT_COLORS.map((c, idx) => (
+            <button
+              key={c.name}
+              onClick={() => pickColor(idx)}
+              title={c.name}
+              className={`h-6 w-6 rounded-full border-2 transition ${
+                colorIdx === idx ? 'border-white' : 'border-transparent'
+              }`}
+              style={{ background: `rgb(${c.rgb.join(',')})` }}
+            />
+          ))}
+          {hotspots.length > 0 && (
+            <button
+              onClick={() => {
+                setHotspots([])
+                setSelectedId(null)
+              }}
+              className="ml-auto text-[11px] text-gray-600 hover:text-red-400"
+            >
+              清空特效
+            </button>
+          )}
+        </div>
+
+        {/* 选中热点：调大小 / 删除 */}
+        {selected && (
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-gray-800 bg-gray-900/50 px-2 py-1.5">
+            <span className="text-[11px] text-gray-400">大小</span>
+            <input
+              type="range"
+              min={4}
+              max={38}
+              value={Math.round(selected.r * 100)}
+              onChange={(e) => updateSelected({ r: Number(e.target.value) / 100 })}
+              className="flex-1 accent-neon-cyan"
+            />
+            <button
+              onClick={deleteSelected}
+              className="rounded bg-gray-700/80 px-2 py-0.5 text-[11px] text-gray-200 hover:bg-red-600 hover:text-white"
+            >
+              删除
+            </button>
+          </div>
+        )}
+
+        {/* 环境动效 */}
+        <p className="mb-1 text-xs text-gray-500">环境动效（底图氛围）</p>
+        <div className="mb-3 grid grid-cols-4 gap-1">
+          {AMBIENTS.map((a) => (
+            <button
+              key={a.key}
+              onClick={() => setAmbient(a.key)}
+              className={`rounded-lg border px-1 py-1 text-[11px] transition ${
+                ambient === a.key
+                  ? 'border-neon-cyan bg-neon-cyan/10 text-neon-cyan'
+                  : 'border-gray-700 text-gray-400 hover:border-gray-500'
+              }`}
+            >
+              {a.label}
             </button>
           ))}
         </div>
@@ -283,8 +483,8 @@ export default function LiveWallpaper({
           </button>
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-gray-600">
-          纯本地渲染，零 API 费用。视频优先 mp4（可传抖音），GIF 为 480p 无限循环
-          （适合微信表情/动态图床）。
+          纯本地渲染，零 API 费用。能量特效会一起烘进导出的 GIF/视频。
+          想让人物表情、姿态真正动起来，用画廊里的「🎬 AI 视频」。
         </p>
       </div>
     </div>
