@@ -3,18 +3,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import CandidateGrid from '@/components/CandidateGrid'
 import ProductionGallery from '@/components/ProductionGallery'
-import ProviderSettings, {
-  DEFAULT_PROVIDER_SETTINGS,
-  type StudioProviderSettings,
-} from '@/components/ProviderSettings'
+import ProviderSettings from '@/components/ProviderSettings'
 import ReferenceInputs from '@/components/ReferenceInputs'
 import VideoDirector from '@/components/VideoDirector'
 import { estimateImageCost } from '@/lib/providers/catalog'
 import type { ReferenceImage } from '@/lib/providers/types'
+import {
+  DEFAULT_PROVIDER_SETTINGS,
+  type StudioProviderSettings,
+} from '@/lib/providerSettings'
 import { loadReferenceImages, saveReferenceImages } from '@/lib/referenceStore'
 import { useCandidateGeneration } from '@/lib/useCandidateGeneration'
 import { useLocalStorage } from '@/lib/useLocalStorage'
 import { useVideoGeneration } from '@/lib/useVideoGeneration'
+import { migrateLegacyProviderSettings } from '@/lib/migrateProviderSettings'
 
 const CANDIDATE_COUNT = 4
 
@@ -30,6 +32,15 @@ export default function Home() {
   useEffect(() => {
     loadReferenceImages().then(setReferences)
   }, [])
+
+  useEffect(() => {
+    if (localStorage.getItem('agnes_studio_providers')) return
+    const migrated = migrateLegacyProviderSettings({
+      agnesApiKey: localStorage.getItem('agnes_api_key'),
+      imageProviderJson: localStorage.getItem('agnes_image_provider'),
+    })
+    if (migrated) setSettings(migrated)
+  }, [setSettings])
 
   const updateReferences = useCallback((next: ReferenceImage[]) => {
     setReferences(next)
@@ -146,7 +157,7 @@ export default function Home() {
             {video.error && <p role="alert" className="mt-3 text-sm text-red-300">{video.error}</p>}
           </section>
         </div>
-        <ProductionGallery items={video.items} />
+        <ProductionGallery items={video.items} onDelete={video.removeItem} />
       </div>
     </main>
   )

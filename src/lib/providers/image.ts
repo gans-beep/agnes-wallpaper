@@ -1,5 +1,6 @@
 import { generateImage as generateOpenAICompatibleImage } from '../agnes'
 import { estimateImageCost } from './catalog'
+import { assertExternalHttpsUrl } from '../security/url'
 import type {
   ImageGenerationRequest,
   ImageGenerationResult,
@@ -15,6 +16,7 @@ const VOLCENGINE_IMAGE_URL =
 export function validateImageRequest(input: ImageGenerationRequest): string[] {
   const issues: string[] = []
   if (!input.prompt?.trim()) issues.push('缺少图片提示词')
+  if (input.prompt?.length > 12_000) issues.push('图片提示词不能超过 12000 个字符')
   if (!['wan', 'volcengine', 'agnes', 'openai'].includes(input.provider)) {
     issues.push('不支持的图片 Provider')
   }
@@ -22,7 +24,22 @@ export function validateImageRequest(input: ImageGenerationRequest): string[] {
   if (!/^\d{3,5}x\d{3,5}$/.test(input.size)) issues.push('图片尺寸格式无效')
   if (input.references.length > 3) issues.push('最多上传 3 张参考图')
 
-  for (const reference of input.references) {
+  for (const value of input.references as unknown[]) {
+    if (!value || typeof value !== 'object') {
+      issues.push('参考图数据格式无效')
+      break
+    }
+    const reference = value as Record<string, unknown>
+    if (
+      typeof reference.dataUrl !== 'string' ||
+      typeof reference.role !== 'string' ||
+      !['identity', 'outfit', 'scene'].includes(reference.role) ||
+      typeof reference.kind !== 'string' ||
+      !['anime', 'generated', 'realPerson'].includes(reference.kind)
+    ) {
+      issues.push('参考图数据格式无效')
+      break
+    }
     if (reference.dataUrl.length > MAX_REFERENCE_DATA_URL_LENGTH) {
       issues.push('单张参考图不能超过 5 MB')
       break
@@ -128,6 +145,7 @@ async function postJson(
   apiKey: string,
   body: unknown
 ): Promise<unknown> {
+  await assertExternalHttpsUrl(url)
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -160,6 +178,7 @@ export async function generateProviderImage(
   const issues = validateImageRequest(input)
   if (issues.length) throw new Error(issues.join('；'))
   if (!credentials.apiKey.trim()) throw new Error('缺少图片 Provider API Key')
+  if (credentials.baseURL) await assertExternalHttpsUrl(credentials.baseURL)
 
   const startedAt = Date.now()
   let imageUrl: string | null = null

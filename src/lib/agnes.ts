@@ -5,94 +5,8 @@ import OpenAI from 'openai'
  * 文档: https://agnes-ai.com/doc
  */
 export const AGNES_BASE_URL = 'https://apihub.agnes-ai.com/v1'
-export const AGNES_TEXT_MODEL = 'agnes-2.0-flash'
 export const AGNES_IMAGE_MODEL = 'agnes-image-2.1-flash'
 export const AGNES_VIDEO_MODEL = 'agnes-video-v2.0'
-
-/**
- * 创建 Agnes API 客户端
- * 兼容 OpenAI SDK，只需改 baseURL 和 apiKey
- */
-export function createAgnesClient(apiKey: string): OpenAI {
-  return new OpenAI({
-    apiKey,
-    baseURL: AGNES_BASE_URL,
-  })
-}
-
-/**
- * 文本模型 provider：可用用户的 OpenAI 中转站（如 gpt-4o）替代 agnes-2.0-flash 写提示词，
- * 强模型更懂动漫原作，写出的提示词还原度、协调度远高于 flash。
- */
-export interface TextProvider {
-  baseURL: string
-  apiKey: string
-  model: string
-}
-
-/**
- * Step 1: 生成专业图片提示词
- * 用户输入简短中文描述 → 输出英文专业 prompt。
- * 默认用 agnes-2.0-flash；若传入 textProvider 则改用该中转站的强文本模型。
- */
-export async function generatePrompt(
-  apiKey: string,
-  userInput: string,
-  style?: string,
-  textProvider?: TextProvider
-): Promise<string> {
-  const client = textProvider
-    ? new OpenAI({ apiKey: textProvider.apiKey, baseURL: textProvider.baseURL })
-    : createAgnesClient(apiKey)
-  const textModel = textProvider?.model || AGNES_TEXT_MODEL
-
-  // 用户没选预设时，默认走"动漫原作风"，因为多数壁纸诉求是还原动漫/游戏角色
-  const styleHint = style
-    ? `Preferred style: ${style}.`
-    : 'Preferred style: faithful anime official-art / key-visual illustration, vibrant cel-shaded colors, clean lineart, dramatic anime composition.'
-
-  // 用户描述里若带"真实/写实/realistic"等诉求，放开第 5 条的硬性禁词限制，
-  // 改用"半写实渲染"折中，而不是整段被规则吃掉
-  const wantsRealism = /真实|写实|realistic|photoreal/i.test(userInput + styleHint)
-  const realismRule = wantsRealism
-    ? '5. The user explicitly asked for a realistic look. Blend faithful anime character design with SEMI-REALISTIC rendering: detailed painterly digital-art textures, realistic light falloff and shadow, physically-plausible material rendering (skin, fabric, stone, metal), while keeping character faces/proportions in a recognizable anime style. Do NOT ask for full photographic photorealism on anime faces (it breaks likeness on this model) — describe it as "semi-realistic anime-CG hybrid, painterly realism, detailed realistic lighting and textures".'
-    : '5. Faithful 2D anime illustration look. Avoid the word "realistic" / "photorealistic" for anime subjects.'
-
-  const response = await client.chat.completions.create({
-    model: textModel,
-    messages: [
-      {
-        role: 'system',
-        content: `You are a professional AI image prompt engineer for high-quality anime/illustration wallpapers.
-${styleHint}
-
-Write ONE detailed English prompt, structured as:
-[Subject] + [Scene/Environment] + [Style] + [Lighting] + [Composition] + [Quality].
-
-Rules for maximum fidelity and quality:
-1. If the user names a known anime/game/movie character, KEEP that character's proper name in the prompt (e.g. "Naruto Uzumaki", "Sasuke Uchiha") AND also append their canonical visual details: hair color/shape, eye color, facial markings, outfit colors and details, headgear/accessories. Name + detailed appearance together gives the most faithful, recognizable result.
-1b. SIGNATURE TECHNIQUE FIDELITY (important — a common failure mode is a generic glow that doesn't read as the real technique): if the character has a well-known signature technique/attack, NAME it explicitly by its real proper name (e.g. "Rasengan", "Chidori", "Raikiri", "Sharingan", "Susanoo") AND describe its exact iconic visual shape so the model draws the correct silhouette, not a vague aura — e.g. for Rasengan: "a tight spinning spiral orb of blue-white chakra swirling in the palm"; for Chidori/Raikiri: "a concentrated blade-like mass of crackling blue-white lightning covering the hand and forearm". Proper technique names are safe content, NOT violent wording — always include them.
-1c. HAND ANATOMY (important, general rule — hands are the single most common rendering failure in ANY character illustration, not just this scene): whenever a character's hand(s) are visible or performing a gesture/holding something/channeling an effect, explicitly state "anatomically correct hands, five fingers per hand, natural finger proportions and pose" in the prompt.
-1d. MOOD-MATCHED EXPRESSION (important, general rule — do not let expression default to a generic smile regardless of context): infer each character's facial expression and body tension from the requested tone/atmosphere of the scene and state it explicitly, instead of leaving it unspecified. A tense standoff/rivalry needs "serious, focused expression, narrowed eyes, tense jaw, intense gaze" — NOT smiling or cheerful. A joyful/peaceful scene needs a genuine warm expression. Match the expression to the mood every time, for every character in the scene.
-2. ERA & OUTFIT CONSISTENCY (important): when multiple characters appear, lock them ALL to the SAME timeline/series so their ages and outfits match — state the shared series and "same era" explicitly. Describe each character's outfit in concrete, unambiguous visual detail tied to ONE specific canonical version (exact colors, garment shapes, emblem placement) rather than a vague "matching style", which otherwise causes the model to improvise a distorted/hybrid costume design.
-3. COHESIVE SINGLE SCENE (important — avoid a pasted/collage look): describe ONE unified illustration where the characters share the SAME environment, lighting, and perspective, ideally interacting or facing each other within the scene. Add: "single cohesive illustration, both characters in the same environment, consistent lighting and perspective, NOT a split-screen or collage".
-4. RICH & SHARP BACKGROUND (important — a common failure mode is a blurry/foggy background): give a specific, detailed environment AND explicitly state that the background is rendered with the SAME level of sharpness and detail as the characters — crisp and legible, NOT blurred, NOT hazy, deep atmospheric perspective achieved through color and lighting rather than blur.
-4b. CANONICAL LOCATION FIDELITY (important — a common failure mode is a generic/unrecognizable landmark): if the scene matches a well-known canonical confrontation or location from the source material, name the REAL location and its specific identifiable landmarks by name instead of a vague approximation — e.g. for a Naruto vs Sasuke confrontation use "Valley of the End, twin colossal stone statues of Hashirama Senju and Madara Uchiha carved facing each other into the cliffs on opposite sides of the waterfall". Describe those named landmark statues/features as crisply detailed and in sharp focus (see rule 4).
-${realismRule}
-6. CONTENT-SAFETY (critical — the image model rejects violent wording with a 400 error). Even if the user asks for a "fight" or "battle", render it as a heroic, dramatic STANDOFF / face-off, NOT graphic violence. Do NOT use words describing violent ACTIONS: fight, battle, clash, attack, explosion, blast, weapon, blade (as a weapon), blood, hit, strike, wielding, combat, war. Proper technique/jutsu NAMES (Rasengan, Chidori, Raikiri, Sharingan, etc., per rule 1b) are NOT violent wording and should still be used. INSTEAD of violent action verbs use safe cinematic wording: "dynamic heroic pose", "powerful stance facing each other", "dramatic confrontation of two rivals", "epic cinematic atmosphere".
-7. Add concrete quality boosters: "masterpiece, best quality, highly detailed, sharp focus throughout (foreground AND background), dramatic lighting, official key visual, studio-quality anime".
-8. PURE ILLUSTRATION, NO TEXT (important, general rule): this is a wallpaper illustration, not an infographic — it must NEVER contain any rendered text, captions, subtitles, character-name labels, technique-name labels, watermarks, logos, or UI/diagram overlays. Do not describe or imply any on-image text or labeling.
-9. End the prompt with "vertical wallpaper composition, ultra detailed, 8k, no blur, no depth-of-field haze on background elements, no text, no captions, no watermark".
-
-Output ONLY the final prompt text, nothing else.`,
-      },
-      { role: 'user', content: userInput },
-    ],
-    temperature: 0.8,
-  })
-
-  return response.choices[0]?.message?.content?.trim() || userInput
-}
 
 /**
  * Step 2: 生成壁纸图片
@@ -103,11 +17,6 @@ export interface ImageProvider {
   baseURL: string
   apiKey: string
   model: string
-  /** 可选：文本模型（如 gpt-4o）来写提示词，替代弱的 agnes-2.0-flash */
-  textModel?: string
-  /** 可选：文本模型的独立 Base URL / Key；留空则沿用上面图片的 baseURL / apiKey */
-  textBaseURL?: string
-  textApiKey?: string
 }
 
 export interface ImageOptions {
@@ -187,6 +96,10 @@ async function inlineRemoteImage(
 ): Promise<string> {
   let headers: Record<string, string> = {}
   try {
+    if (new URL(url).host !== new URL(provider.baseURL).host) {
+      // 第三方 CDN 主机不在用户配置的 API 信任边界内，避免服务端代抓造成 SSRF。
+      return url
+    }
     if (new URL(url).host === new URL(provider.baseURL).host) {
       headers = { Authorization: `Bearer ${provider.apiKey}` }
     }

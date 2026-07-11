@@ -101,4 +101,13 @@ describe('image request validation', () => {
       })
     ).toContain('单张参考图不能超过 5 MB')
   })
+
+  it('treats malformed reference entries as validation errors', () => {
+    expect(
+      validateImageRequest({
+        ...request,
+        references: [null as unknown as ImageGenerationRequest['references'][number]],
+      })
+    ).toContain('参考图数据格式无效')
+  })
 })

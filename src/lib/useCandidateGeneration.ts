@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useState } from 'react'
-import type { StudioProviderSettings } from '@/components/ProviderSettings'
+import type { StudioProviderSettings } from './providerSettings'
 import { buildImagePrompt } from './prompts/buildImagePrompt'
 import type { ImageCandidate, ReferenceImage } from './providers/types'
 

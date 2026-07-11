@@ -9,7 +9,13 @@ function statusLabel(item: ProductionItem): string {
   return '首帧已就绪'
 }
 
-export default function ProductionGallery({ items }: { items: ProductionItem[] }) {
+export default function ProductionGallery({
+  items,
+  onDelete,
+}: {
+  items: ProductionItem[]
+  onDelete: (id: string) => void
+}) {
   if (!items.length) return null
 
   return (
@@ -78,6 +84,14 @@ export default function ProductionGallery({ items }: { items: ProductionItem[] }
                 >
                   下载
                 </a>
+                <button
+                  type="button"
+                  onClick={() => onDelete(item.id)}
+                  aria-label="删除本地作品记录"
+                  className="rounded bg-gray-900 px-2 py-1.5 text-xs text-red-300 hover:bg-red-950"
+                >
+                  删除
+                </button>
               </div>
             </div>
           </article>

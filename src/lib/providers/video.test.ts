@@ -110,6 +110,18 @@ describe('video response normalization', () => {
       error: 'blocked',
     })
   })
+
+  it('rejects non-HTTPS URLs in successful provider responses', () => {
+    expect(
+      normalizeVideoStatusResponse({
+        status: 'succeeded',
+        video_url: 'javascript:alert(document.domain)',
+      })
+    ).toEqual({
+      state: 'FAILED',
+      error: '视频 Provider 返回了不安全的成片地址',
+    })
+  })
 })
 
 describe('video request validation', () => {
@@ -125,5 +137,16 @@ describe('video request validation', () => {
         imageUrl: 'data:image/png;base64,AAAA',
       })
     ).not.toContain('CogVideoX-3 图生视频需要可公开访问的 HTTPS 首帧 URL')
+  })
+
+  it('caps inline first-frame payloads before creating a video task', () => {
+    expect(
+      validateVideoRequest({
+        ...input,
+        provider: 'bigmodel',
+        model: 'cogvideox-3',
+        imageUrl: `data:image/png;base64,${'A'.repeat(14_000_000)}`,
+      })
+    ).toContain('视频首帧不能超过 10 MB')
   })
 })

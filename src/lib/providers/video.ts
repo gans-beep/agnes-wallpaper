@@ -1,5 +1,6 @@
 import { createVideoTask, getVideoTaskStatus } from '../agnes'
 import { estimateVideoCost, getVideoCapabilityIssues } from './catalog'
+import { assertExternalHttpsUrl, validateExternalHttpsUrl } from '../security/url'
 import type {
   ProviderCredentials,
   ProviderId,
@@ -21,10 +22,14 @@ const BIGMODEL_STATUS_URL =
 export function validateVideoRequest(input: VideoGenerationRequest): string[] {
   const issues = getVideoCapabilityIssues(input)
   if (!input.prompt?.trim()) issues.unshift('缺少视频导演提示词')
+  if (input.prompt?.length > 12_000) issues.unshift('视频提示词不能超过 12000 个字符')
   if (!input.imageUrl?.trim()) issues.unshift('缺少视频首帧')
   if (!input.model?.trim()) issues.unshift('缺少视频模型')
 
   if (/^data:image\//i.test(input.imageUrl)) {
+    if (input.imageUrl.length > 13_981_016) {
+      issues.push('视频首帧不能超过 10 MB')
+    }
     if (input.provider === 'wan') {
       issues.push('Wan 图生视频需要可公开访问的 HTTPS 首帧 URL')
     }
@@ -154,6 +159,13 @@ export function normalizeVideoStatusResponse(raw: unknown): VideoTaskStatus {
       error: findString(raw, new Set(['error', 'message', 'reason'])) || '视频生成失败',
     }
   }
+  if (
+    videoUrl &&
+    ['succeeded', 'success', 'completed', 'done'].includes(status || '') &&
+    validateExternalHttpsUrl(videoUrl)
+  ) {
+    return { state: 'FAILED', error: '视频 Provider 返回了不安全的成片地址' }
+  }
   if (videoUrl && (!status || ['succeeded', 'success', 'completed', 'done'].includes(status))) {
     return {
       state: 'SUCCEEDED',
@@ -171,6 +183,7 @@ async function requestJson(
   body?: unknown,
   extraHeaders: Record<string, string> = {}
 ): Promise<unknown> {
+  await assertExternalHttpsUrl(url)
   const response = await fetch(url, {
     method,
     headers: {
@@ -258,9 +271,11 @@ export async function getProviderVideoTaskStatus(
   if (!credentials.apiKey.trim()) throw new Error('缺少视频 Provider API Key')
   if (provider === 'agnes') {
     const status = await getVideoTaskStatus(credentials.apiKey, taskId)
-    return status.state === 'done'
-      ? { state: 'SUCCEEDED', videoUrl: status.videoUrl }
-      : { state: 'PENDING' }
+    if (status.state !== 'done') return { state: 'PENDING' }
+    if (!status.videoUrl || validateExternalHttpsUrl(status.videoUrl)) {
+      return { state: 'FAILED', error: '视频 Provider 返回了不安全的成片地址' }
+    }
+    return { state: 'SUCCEEDED', videoUrl: status.videoUrl }
   }
   const raw = await requestJson('GET', statusUrl(provider, taskId, credentials), credentials.apiKey)
   return normalizeVideoStatusResponse(raw)

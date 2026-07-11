@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import type { StudioProviderSettings } from './ProviderSettings'
+import type { StudioProviderSettings } from '@/lib/providerSettings'
 import { buildVideoPrompt, DIRECTOR_PRESETS } from '@/lib/prompts/buildVideoPrompt'
 import { estimateVideoCost, getVideoCapabilityIssues } from '@/lib/providers/catalog'
 import type {

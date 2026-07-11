@@ -1,30 +1,7 @@
 'use client'
 
 import type { ProviderId } from '@/lib/providers/types'
-
-export interface StudioProviderSettings {
-  imageProvider: ProviderId
-  imageModel: string
-  imageApiKey: string
-  imageBaseURL: string
-  videoProvider: ProviderId
-  videoModel: string
-  videoApiKey: string
-  videoBaseURL: string
-  videoStatusBaseURL: string
-}
-
-export const DEFAULT_PROVIDER_SETTINGS: StudioProviderSettings = {
-  imageProvider: 'wan',
-  imageModel: 'wan2.6-image',
-  imageApiKey: '',
-  imageBaseURL: '',
-  videoProvider: 'bigmodel',
-  videoModel: 'cogvideox-3',
-  videoApiKey: '',
-  videoBaseURL: '',
-  videoStatusBaseURL: '',
-}
+import type { StudioProviderSettings } from '@/lib/providerSettings'
 
 const imageModels: Record<string, Array<{ value: string; label: string }>> = {
   wan: [{ value: 'wan2.6-image', label: 'Wan 2.6 Image · 参考图一致性' }],
@@ -84,6 +61,10 @@ export default function ProviderSettings({
   onChange: (value: StudioProviderSettings) => void
 }) {
   const patch = (next: Partial<StudioProviderSettings>) => onChange({ ...value, ...next })
+  const currentImageModels = imageModels[value.imageProvider] || imageModels.openai
+  const selectableImageModels = currentImageModels.some((model) => model.value === value.imageModel)
+    ? currentImageModels
+    : [{ value: value.imageModel, label: `${value.imageModel} · 已迁移` }, ...currentImageModels]
 
   const setImageProvider = (provider: string) => {
     const nextProvider = provider as ProviderId
@@ -120,12 +101,24 @@ export default function ProviderSettings({
             ]}
             onChange={setImageProvider}
           />
-          <ProviderField
-            label="模型"
-            value={value.imageModel}
-            options={imageModels[value.imageProvider] || imageModels.openai}
-            onChange={(imageModel) => patch({ imageModel })}
-          />
+          {value.imageProvider === 'openai' ? (
+            <label className="block">
+              <span className="mb-1 block text-xs text-gray-500">图片模型</span>
+              <input
+                value={value.imageModel}
+                onChange={(event) => patch({ imageModel: event.target.value })}
+                placeholder="gpt-image-1 / flux-schnell"
+                className="w-full rounded border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200 focus:border-neon-cyan focus:outline-none"
+              />
+            </label>
+          ) : (
+            <ProviderField
+              label="模型"
+              value={value.imageModel}
+              options={selectableImageModels}
+              onChange={(imageModel) => patch({ imageModel })}
+            />
+          )}
           <label className="block">
             <span className="mb-1 block text-xs text-gray-500">图片 API Key</span>
             <input
@@ -185,6 +178,18 @@ export default function ProviderSettings({
               className="w-full rounded border border-gray-700 bg-gray-950 px-3 py-2 text-xs text-gray-300 focus:border-amber-300 focus:outline-none"
             />
           </label>
+          {value.videoBaseURL && (
+            <label className="block">
+              <span className="mb-1 block text-xs text-gray-500">自定义状态查询地址</span>
+              <input
+                type="url"
+                value={value.videoStatusBaseURL}
+                onChange={(event) => patch({ videoStatusBaseURL: event.target.value })}
+                placeholder="留空使用该 Provider 官方状态地址"
+                className="w-full rounded border border-gray-700 bg-gray-950 px-3 py-2 text-xs text-gray-300 focus:border-amber-300 focus:outline-none"
+              />
+            </label>
+          )}
         </fieldset>
       </div>
     </details>

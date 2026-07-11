@@ -1,8 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import type { StudioProviderSettings } from '@/components/ProviderSettings'
+import type { StudioProviderSettings } from './providerSettings'
 import {
+  deleteGalleryItem,
   loadGallery,
   putGalleryItem,
   type ProductionItem,
@@ -113,5 +114,10 @@ export function useVideoGeneration(settings: StudioProviderSettings) {
     }
   }, [isSubmitting, patchItem, settings])
 
-  return { items, isSubmitting, error, createVideo }
+  const removeItem = useCallback(async (id: string) => {
+    setItems((current) => current.filter((item) => item.id !== id))
+    await deleteGalleryItem(id)
+  }, [])
+
+  return { items, isSubmitting, error, createVideo, removeItem }
 }

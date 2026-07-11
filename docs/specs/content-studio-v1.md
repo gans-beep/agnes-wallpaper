@@ -16,7 +16,7 @@ V1 的成功不是“接入最多模型”，而是让每次生成都经过可�
 
 ## Tech Stack
 
-- Next.js 14.2.5 App Router
+- Next.js 16.2.10 App Router
 - React 18.3.1
 - TypeScript 5 strict mode
 - Tailwind CSS 3.4.6
@@ -155,7 +155,7 @@ export interface VideoProvider {
 - [ ] 图片提示词与视频导演提示词由独立纯函数生成并有单元测试。
 - [ ] 至少两个图片 Provider 和三个视频 Provider 通过统一接口工作或可在无 Key 时完成请求结构测试。
 - [ ] 旧的本地动效、泛化话题和提示词收藏不再出现在 UI 或生产包入口中。
-- [ ] 所有自动化测试、Lint（若 Next 版本可用）和生产构建通过。
+- [ ] 所有自动化测试、TypeScript 检查和生产构建通过。
 - [ ] 不新增密钥落盘或日志泄露路径。
 - [ ] 配置真实 Key 后，可完成至少一次 9:16 图片到视频闭环；实际画质与成本记录在画廊元数据中。
 

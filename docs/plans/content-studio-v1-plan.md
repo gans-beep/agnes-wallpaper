@@ -205,7 +205,7 @@
 **Verification:**
 - [ ] `rg` 确认无残留引用。
 - [ ] `npm.cmd run test`
-- [ ] `npm.cmd run lint`（若 Next 14.2.5 lint 可用）
+- [ ] `npm.cmd run lint`（Next 16 下执行 `tsc --noEmit`）
 - [ ] `npm.cmd run build`
 
 **Dependencies:** Tasks 5–6
@@ -235,7 +235,7 @@
 | 无真实 Key 无法验证视觉质量 | 高 | 契约测试 + 同题材 A/B 操作清单；不把构建通过冒充质量通过 |
 | `page.tsx` 状态过多 | 中 | 拆分专职组件，页面只保留流程编排 |
 | IndexedDB 中旧作品缺新字段 | 中 | 新字段可选并在读取时补默认值 |
-| Next 14 `next lint` 版本问题 | 低 | 以 Vitest、TypeScript 和 production build 为硬门槛，记录 lint 实际结果 |
+| Next 16 已移除 `next lint` | 低 | `npm.cmd run lint` 改为执行 `tsc --noEmit`，与 Vitest、production build 共同作为硬门槛 |
 
 ## Open Questions
 
