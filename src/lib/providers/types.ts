@@ -49,6 +49,18 @@ export interface ImageGenerationResult {
   durationMs: number
 }
 
+export interface ImageCandidate {
+  id: string
+  status: 'PENDING' | 'SUCCEEDED' | 'FAILED'
+  prompt: string
+  imageUrl?: string
+  provider?: ProviderId
+  model?: string
+  estimatedCost?: CostEstimate
+  durationMs?: number
+  error?: string
+}
+
 export interface VideoCostInput {
   provider: ProviderId
   model: string
