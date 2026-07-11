@@ -2,16 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import CandidateGrid from '@/components/CandidateGrid'
+import ProductionGallery from '@/components/ProductionGallery'
 import ProviderSettings, {
   DEFAULT_PROVIDER_SETTINGS,
   type StudioProviderSettings,
 } from '@/components/ProviderSettings'
 import ReferenceInputs from '@/components/ReferenceInputs'
+import VideoDirector from '@/components/VideoDirector'
 import { estimateImageCost } from '@/lib/providers/catalog'
 import type { ReferenceImage } from '@/lib/providers/types'
 import { loadReferenceImages, saveReferenceImages } from '@/lib/referenceStore'
 import { useCandidateGeneration } from '@/lib/useCandidateGeneration'
 import { useLocalStorage } from '@/lib/useLocalStorage'
+import { useVideoGeneration } from '@/lib/useVideoGeneration'
 
 const CANDIDATE_COUNT = 4
 
@@ -53,6 +56,9 @@ export default function Home() {
     setSelectedId,
     generateCandidates,
   } = useCandidateGeneration({ settings, references, subject, hardConstraints })
+  const video = useVideoGeneration(settings)
+  const identityKind =
+    references.find((reference) => reference.role === 'identity')?.kind || 'generated'
 
   return (
     <main className="min-h-screen bg-dark-bg px-4 py-5 text-gray-100 md:px-8">
@@ -129,12 +135,18 @@ export default function Home() {
             </div>
             <CandidateGrid items={candidates} selectedId={selectedId} onSelect={(item) => setSelectedId(item.id)} />
             {selected && (
-              <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/5 p-4 text-sm text-amber-100">
-                首帧已锁定。下一步将设置主体动作、镜头运动和环境动态，再提交视频任务。
-              </div>
+              <VideoDirector
+                candidate={selected}
+                settings={settings}
+                referenceKind={identityKind}
+                isSubmitting={video.isSubmitting}
+                onSubmit={(request) => video.createVideo(request, selected)}
+              />
             )}
+            {video.error && <p role="alert" className="mt-3 text-sm text-red-300">{video.error}</p>}
           </section>
         </div>
+        <ProductionGallery items={video.items} />
       </div>
     </main>
   )
