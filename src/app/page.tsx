@@ -4,9 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import CandidateGrid from '@/components/CandidateGrid'
 import ProductionGallery from '@/components/ProductionGallery'
 import ProviderSettings from '@/components/ProviderSettings'
+import PromptOptimizer from '@/components/PromptOptimizer'
 import ReferenceInputs from '@/components/ReferenceInputs'
 import VideoDirector from '@/components/VideoDirector'
 import { estimateImageCost } from '@/lib/providers/catalog'
+import { buildImagePrompt } from '@/lib/prompts/buildImagePrompt'
+import { resolveImagePrompt } from '@/lib/prompts/resolveImagePrompt'
 import type { ReferenceImage } from '@/lib/providers/types'
 import {
   DEFAULT_PROVIDER_SETTINGS,
@@ -27,6 +30,7 @@ export default function Home() {
   )
   const [subject, setSubject] = useState('')
   const [hardConstraints, setHardConstraints] = useState('')
+  const [editedImagePrompt, setEditedImagePrompt] = useState('')
   const [references, setReferences] = useState<ReferenceImage[]>([])
 
   useEffect(() => {
@@ -56,6 +60,19 @@ export default function Home() {
       }),
     [settings.imageProvider, settings.imageModel]
   )
+  const generatedImagePrompt = useMemo(
+    () => buildImagePrompt({
+      subject,
+      style: 'cinematic-real',
+      hardConstraints,
+      references,
+    }),
+    [subject, hardConstraints, references]
+  )
+  const effectiveImagePrompt = useMemo(
+    () => resolveImagePrompt({ generatedPrompt: generatedImagePrompt, editedPrompt: editedImagePrompt }),
+    [generatedImagePrompt, editedImagePrompt]
+  )
 
   const {
     candidates,
@@ -66,7 +83,13 @@ export default function Home() {
     setError,
     setSelectedId,
     generateCandidates,
-  } = useCandidateGeneration({ settings, references, subject, hardConstraints })
+  } = useCandidateGeneration({
+    settings,
+    references,
+    subject,
+    hardConstraints,
+    imagePrompt: effectiveImagePrompt,
+  })
   const video = useVideoGeneration(settings)
   const identityKind =
     references.find((reference) => reference.role === 'identity')?.kind || 'generated'
@@ -111,6 +134,12 @@ export default function Home() {
                   className="w-full rounded border border-gray-700 bg-gray-950 px-3 py-2 text-xs leading-relaxed text-gray-200 focus:border-neon-cyan focus:outline-none"
                 />
               </label>
+              <PromptOptimizer
+                generatedPrompt={generatedImagePrompt}
+                value={editedImagePrompt}
+                onChange={setEditedImagePrompt}
+                onOptimize={() => setEditedImagePrompt(generatedImagePrompt)}
+              />
             </section>
 
             <ReferenceInputs images={references} onChange={updateReferences} onError={setError} />

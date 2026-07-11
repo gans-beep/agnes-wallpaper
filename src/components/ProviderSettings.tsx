@@ -26,6 +26,15 @@ const videoModels: Record<string, Array<{ value: string; label: string }>> = {
   agnes: [{ value: 'agnes-video-v2.0', label: 'Agnes Video · 兼容兜底' }],
 }
 
+function endpointLabel(value: string, fallback: string): string {
+  if (!value.trim()) return fallback
+  try {
+    return new URL(value).host
+  } catch {
+    return '地址格式待校验'
+  }
+}
+
 function ProviderField({
   label,
   value,
@@ -138,6 +147,9 @@ export default function ProviderSettings({
               className="w-full rounded border border-gray-700 bg-gray-950 px-3 py-2 text-xs text-gray-300 focus:border-neon-cyan focus:outline-none"
             />
           </label>
+          <p aria-live="polite" className="text-[11px] leading-relaxed text-gray-500">
+            当前候选图将请求 {endpointLabel(value.imageBaseURL, 'Provider 官方地址')} 的 {value.imageModel}；输入后会保存到当前浏览器。
+          </p>
         </fieldset>
 
         <fieldset className="space-y-3">

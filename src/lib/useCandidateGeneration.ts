@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from 'react'
 import type { StudioProviderSettings } from './providerSettings'
+import { describeImageGenerationError } from './generationErrors'
 import { buildImagePrompt } from './prompts/buildImagePrompt'
 import type { ImageCandidate, ReferenceImage } from './providers/types'
 
@@ -13,11 +14,13 @@ export function useCandidateGeneration({
   references,
   subject,
   hardConstraints,
+  imagePrompt,
 }: {
   settings: StudioProviderSettings
   references: ReferenceImage[]
   subject: string
   hardConstraints: string
+  imagePrompt?: string
 }) {
   const [candidates, setCandidates] = useState<ImageCandidate[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -34,7 +37,7 @@ export function useCandidateGeneration({
       return
     }
 
-    const prompt = buildImagePrompt({
+    const prompt = imagePrompt?.trim() || buildImagePrompt({
       subject,
       style: 'cinematic-real',
       hardConstraints,
@@ -93,7 +96,16 @@ export function useCandidateGeneration({
           setCandidates((items) =>
             items.map((item) =>
               item.id === id
-                ? { ...item, status: 'FAILED', error: (reason as Error).message }
+                ? {
+                    ...item,
+                    status: 'FAILED',
+                    error: describeImageGenerationError({
+                      message: (reason as Error).message,
+                      provider: settings.imageProvider,
+                      model: settings.imageModel,
+                      baseURL: settings.imageBaseURL,
+                    }),
+                  }
                 : item
             )
           )
@@ -105,7 +117,7 @@ export function useCandidateGeneration({
       Array.from({ length: Math.min(MAX_CONCURRENCY, ids.length) }, worker)
     )
     setIsGenerating(false)
-  }, [subject, hardConstraints, references, settings])
+  }, [subject, hardConstraints, references, settings, imagePrompt])
 
   return {
     candidates,

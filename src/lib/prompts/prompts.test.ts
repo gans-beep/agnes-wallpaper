@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildImagePrompt } from './buildImagePrompt'
 import { buildVideoPrompt, DIRECTOR_PRESETS } from './buildVideoPrompt'
+import { resolveImagePrompt } from './resolveImagePrompt'
 
 describe('buildImagePrompt', () => {
   it('assigns a distinct purpose to identity, outfit and scene references', () => {
@@ -32,6 +33,26 @@ describe('buildImagePrompt', () => {
 
     expect(prompt).not.toContain('参考图 1')
     expect(prompt).toContain('9:16 vertical composition')
+  })
+})
+
+describe('resolveImagePrompt', () => {
+  it('uses a creator-edited prompt instead of the generated default', () => {
+    expect(
+      resolveImagePrompt({
+        generatedPrompt: '系统优化后的提示词',
+        editedPrompt: '创作者修改后的最终提示词',
+      })
+    ).toBe('创作者修改后的最终提示词')
+  })
+
+  it('falls back to the generated prompt before the creator edits it', () => {
+    expect(
+      resolveImagePrompt({
+        generatedPrompt: '系统优化后的提示词',
+        editedPrompt: '   ',
+      })
+    ).toBe('系统优化后的提示词')
   })
 })
 
