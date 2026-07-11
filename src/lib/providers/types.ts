@@ -1,0 +1,80 @@
+export type ProviderId = 'wan' | 'volcengine' | 'bigmodel' | 'agnes' | 'openai'
+
+export type ReferenceRole = 'identity' | 'outfit' | 'scene'
+export type ReferenceKind = 'anime' | 'generated' | 'realPerson'
+export type VideoResolution = '480p' | '720p' | '1080p'
+export type AspectRatio = '9:16' | '16:9' | '1:1'
+
+export interface ReferenceImage {
+  id: string
+  role: ReferenceRole
+  dataUrl: string
+  name: string
+  kind: ReferenceKind
+}
+
+export interface ProviderCredentials {
+  apiKey: string
+  baseURL?: string
+}
+
+export interface CostEstimate {
+  amountCny: number | null
+  isEstimate: true
+  pricedAt: string
+  note?: string
+}
+
+export interface ImageCostInput {
+  provider: ProviderId
+  model: string
+  count: number
+}
+
+export interface VideoCostInput {
+  provider: ProviderId
+  model: string
+  durationSeconds: number
+  resolution: VideoResolution
+  hasAudio: boolean
+}
+
+export interface VideoCapabilityInput extends VideoCostInput {
+  aspectRatio: AspectRatio
+  referenceKind: ReferenceKind
+}
+
+export interface VideoCapabilities {
+  aspectRatios: AspectRatio[]
+  resolutions: VideoResolution[]
+  minDurationSeconds: number
+  maxDurationSeconds: number
+  supportsAudio: boolean
+  supportsFirstFrame: boolean
+  supportsLastFrame: boolean
+  supportsRealPersonReference: boolean
+}
+
+export type VideoTaskState = 'PENDING' | 'SUCCEEDED' | 'FAILED'
+
+export interface VideoTask {
+  taskId: string
+  provider: ProviderId
+  model: string
+  estimatedCost: CostEstimate
+}
+
+export interface VideoTaskStatus {
+  state: VideoTaskState
+  videoUrl?: string
+  error?: string
+  actualCostCny?: number
+}
+
+export interface ApiErrorBody {
+  error: {
+    code: string
+    message: string
+    details?: unknown
+  }
+}
