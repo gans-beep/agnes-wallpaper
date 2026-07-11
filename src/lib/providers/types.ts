@@ -16,6 +16,7 @@ export interface ReferenceImage {
 export interface ProviderCredentials {
   apiKey: string
   baseURL?: string
+  statusBaseURL?: string
 }
 
 export interface CostEstimate {
@@ -59,6 +60,11 @@ export interface VideoCostInput {
 export interface VideoCapabilityInput extends VideoCostInput {
   aspectRatio: AspectRatio
   referenceKind: ReferenceKind
+}
+
+export interface VideoGenerationRequest extends VideoCapabilityInput {
+  prompt: string
+  imageUrl: string
 }
 
 export interface VideoCapabilities {
