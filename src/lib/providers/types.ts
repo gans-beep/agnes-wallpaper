@@ -31,6 +31,23 @@ export interface ImageCostInput {
   count: number
 }
 
+export interface ImageGenerationRequest {
+  provider: ProviderId
+  model: string
+  prompt: string
+  size: string
+  quality: 'draft' | 'quality'
+  references: ReferenceImage[]
+}
+
+export interface ImageGenerationResult {
+  imageUrl: string
+  provider: ProviderId
+  model: string
+  estimatedCost: CostEstimate
+  durationMs: number
+}
+
 export interface VideoCostInput {
   provider: ProviderId
   model: string

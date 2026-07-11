@@ -6,6 +6,14 @@ import {
   type ImageProvider,
 } from '@/lib/agnes'
 import { resolveAgnesKey, consumeQuota, getClientIp } from '@/lib/platform'
+import {
+  generateProviderImage,
+  validateImageRequest,
+} from '@/lib/providers/image'
+import type {
+  ImageGenerationRequest,
+  ProviderCredentials,
+} from '@/lib/providers/types'
 
 export const runtime = 'nodejs'
 export const maxDuration = 300
@@ -32,8 +40,58 @@ function imageErrorMessage(err: unknown): string {
 }
 
 export async function POST(req: NextRequest) {
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json(
+      { error: '请求体必须是 JSON 对象', code: 'INVALID_JSON' },
+      { status: 400 }
+    )
+  }
+
+  // V1 统一 Provider 请求。旧页面请求继续走下方兼容分支，待 UI 迁移后删除。
+  if (typeof body.provider === 'string') {
+    const input: ImageGenerationRequest = {
+      provider: body.provider,
+      model: typeof body.model === 'string' ? body.model : '',
+      prompt: typeof body.prompt === 'string' ? body.prompt : '',
+      size: typeof body.size === 'string' ? body.size : '1024x1920',
+      quality: body.quality === 'quality' ? 'quality' : 'draft',
+      references: Array.isArray(body.references) ? body.references : [],
+    }
+    const issues = validateImageRequest(input)
+    if (issues.length) {
+      return NextResponse.json(
+        { error: issues.join('；'), code: 'VALIDATION_ERROR', details: issues },
+        { status: 422 }
+      )
+    }
+
+    const credentials: ProviderCredentials = {
+      apiKey:
+        typeof body.credentials?.apiKey === 'string'
+          ? body.credentials.apiKey
+          : '',
+      baseURL:
+        typeof body.credentials?.baseURL === 'string'
+          ? body.credentials.baseURL
+          : undefined,
+    }
+    try {
+      return NextResponse.json(await generateProviderImage(input, credentials))
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error: imageErrorMessage(err),
+          code: 'PROVIDER_ERROR',
+          context: { provider: input.provider, model: input.model },
+        },
+        { status: 502 }
+      )
+    }
+  }
+
   const { prompt, apiKey, size, model, negativePrompt, quality, imageProvider } =
-    await req.json()
+    body
 
   if (!prompt) {
     return NextResponse.json({ error: '缺少提示词' }, { status: 400 })
